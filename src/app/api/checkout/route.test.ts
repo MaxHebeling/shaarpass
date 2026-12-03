@@ -50,6 +50,7 @@ type Overrides = {
   rpc?: Record<string, { data?: unknown; error?: unknown }>;
   phases?: { id: string; ticket_type_id: string; kind: string; price_cents: number; starts_at: string | null; ends_at: string | null }[];
   attendeesInsertError?: boolean;
+  itemsInsertError?: boolean;
 };
 
 /** Valor con el que se filtró una columna (p. ej. filterVal(ctx, "idempotency_key")). */
@@ -97,6 +98,7 @@ function setup(o: Overrides = {}) {
       }
       if (ctx.table === "orders" && ctx.op === "insert") return { data: { id: ORDER_ID, manage_token: "tok_compra" } };
       if (ctx.table === "attendees" && ctx.op === "insert" && o.attendeesInsertError) return { error: { message: "fallo" } };
+      if (ctx.table === "order_items" && ctx.op === "insert" && o.itemsInsertError) return { error: { message: "column does not exist" } };
       if (ctx.table === "events") return { data: event };
       if (ctx.table === "ticket_types") {
         return { data: [{ id: TYPE_ID, price_cents: price, currency: "mxn", event_id: EVENT_ID }] };
@@ -498,6 +500,24 @@ describe("checkout — inscripción individual (un asistente por boleto)", () =>
     expect(res.status).toBe(500);
     expect(h.db.rpcCalls).toContainEqual({ fn: "release_order_holds", args: { p_order_id: ORDER_ID } });
     expect(h.paymentIntentsCreate).not.toHaveBeenCalled();
+  });
+
+  it("si no se pueden guardar los renglones (order_items) → 500, orden fallida, NO cobra ni emite", async () => {
+    setup({ itemsInsertError: true });
+    const res = await post(body());
+    expect(res.status).toBe(500);
+    expect(h.db.rpcCalls).toContainEqual({ fn: "release_order_holds", args: { p_order_id: ORDER_ID } });
+    expect(h.db.rpcCalls.some((c) => c.fn === "confirm_order_paid")).toBe(false);
+    expect(h.paymentIntentsCreate).not.toHaveBeenCalled();
+    const upd = h.db.queries.find((q) => q.table === "orders" && q.op === "update");
+    expect(upd?.payload).toMatchObject({ status: "failed" });
+  });
+
+  it("evento gratis + fallo en order_items → no confirma (no hay boletos fantasma)", async () => {
+    setup({ priceCents: 0, itemsInsertError: true });
+    const res = await post(body());
+    expect(res.status).toBe(500);
+    expect(h.db.rpcCalls.some((c) => c.fn === "confirm_order_paid")).toBe(false);
   });
 
   it("evento gratis devuelve el enlace de la compra para descargar los boletos", async () => {

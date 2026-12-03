@@ -1,5 +1,6 @@
 import Link from "next/link";
-import { CheckCircle2, Calendar, Mail, Clock, Store } from "lucide-react";
+import { CheckCircle2, Calendar, Mail, Clock, Store, Loader2 } from "lucide-react";
+import { AutoRefresh } from "@/components/AutoRefresh";
 import { createPublicClient } from "@/lib/supabase/public";
 import { createAdminClient } from "@/lib/supabase/admin";
 
@@ -55,19 +56,31 @@ export default async function GraciasPage({
     .maybeSingle();
 
   const state = await orderState(payment_intent);
-  // "awaiting" = ficha OXXO/SPEI emitida, esperando el pago. "pending" puede ser una
-  // carrera con el webhook (ficha recién emitida) → mensaje neutro no-triunfalista.
-  const async = state.kind === "awaiting" || state.kind === "pending";
+  // "awaiting" = ficha OXXO/SPEI emitida, esperando el pago. Solo se habla de ficha
+  // cuando el método ES de ficha. Un "pending" con tarjeta es la carrera con el webhook:
+  // se muestra "Confirmando tu pago…" y la página se actualiza sola.
+  const voucherMethod = state.method === "oxxo" || state.method === "spei";
+  const async = state.kind === "awaiting" || (state.kind === "pending" && voucherMethod);
+  const confirming = state.kind === "pending" && !voucherMethod;
   const methodLabel = state.method === "spei" ? "SPEI" : "OXXO";
 
   return (
     <main className="aurora relative grid min-h-screen place-items-center px-5 py-12 text-center">
       <div className="relative z-10 w-full max-w-md">
-        <div className={`mx-auto grid h-16 w-16 place-items-center rounded-2xl text-ink shadow-xl ${async ? "bg-gold shadow-gold/30" : "brand-gradient shadow-fuchsia/30"}`}>
-          {async ? <Clock className="h-8 w-8" strokeWidth={2.4} /> : <CheckCircle2 className="h-8 w-8" strokeWidth={2.4} />}
+        <div className={`mx-auto grid h-16 w-16 place-items-center rounded-2xl text-ink shadow-xl ${async || confirming ? "bg-gold shadow-gold/30" : "brand-gradient shadow-fuchsia/30"}`}>
+          {confirming ? <Loader2 className="h-8 w-8 animate-spin" strokeWidth={2.4} /> : async ? <Clock className="h-8 w-8" strokeWidth={2.4} /> : <CheckCircle2 className="h-8 w-8" strokeWidth={2.4} />}
         </div>
 
-        {async ? (
+        {confirming ? (
+          <>
+            <AutoRefresh seconds={4} maxTries={30} />
+            <h1 className="mt-6 font-display text-3xl font-bold sm:text-4xl">Confirmando tu pago…</h1>
+            <p className="mx-auto mt-3 max-w-sm text-muted">
+              Estamos recibiendo la confirmación de tu banco. En unos segundos verás tus boletos aquí;{" "}
+              <span className="text-fg">también te los enviaremos por correo</span>. No necesitas pagar de nuevo.
+            </p>
+          </>
+        ) : async ? (
           <>
             <h1 className="mt-6 font-display text-3xl font-bold sm:text-4xl">Falta un paso 🧾</h1>
             <p className="mx-auto mt-3 max-w-sm text-muted">
@@ -120,7 +133,9 @@ export default async function GraciasPage({
               )}
               <div className="mt-3 flex items-center gap-1.5 rounded-xl bg-surface/60 px-3 py-2 text-xs text-muted">
                 <Mail className="h-3.5 w-3.5 shrink-0 text-gold" />
-                {async
+                {confirming
+                  ? "En cuanto se confirme el pago recibirás en tu correo un boleto con QR por cada asistente."
+                  : async
                   ? `Cuando pagues en ${methodLabel}, tu QR y el botón “Ver mi boleto” llegan a tu correo.`
                   : "Revisa tu correo: ahí está tu QR y el botón “Ver mi boleto”."}
               </div>

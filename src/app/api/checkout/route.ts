@@ -275,7 +275,7 @@ export async function POST(req: Request) {
   if (orderErr || !order) {
     return NextResponse.json({ error: "no se pudo crear la orden" }, { status: 500 });
   }
-  await db.from("order_items").insert(
+  const { error: itemsErr } = await db.from("order_items").insert(
     items.map((it) => ({
       order_id: order.id,
       ticket_type_id: it.ticketTypeId,
@@ -286,6 +286,12 @@ export async function POST(req: Request) {
     }))
   );
   await db.from("ticket_holds").update({ order_id: order.id }).eq("session_id", sessionId).is("order_id", null);
+  if (itemsErr) {
+    // Sin renglones, confirm_order_paid no emitiría boletos: nunca cobrar una orden así.
+    await db.rpc("release_order_holds", { p_order_id: order.id });
+    await db.from("orders").update({ status: "failed" }).eq("id", order.id).eq("status", "pending");
+    return NextResponse.json({ error: "No se pudo registrar tu compra. Intenta de nuevo." }, { status: 500 });
+  }
 
   // Asistentes de la orden (uno por boleto). Al confirmarse el pago, cada boleto
   // emitido se vincula a su asistente (trigger orders_link_attendees, migración 0015).

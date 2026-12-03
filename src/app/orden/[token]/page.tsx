@@ -28,10 +28,17 @@ export default async function OrderTicketsPage({
   const { nuevo } = await searchParams;
   if (token.length < 32 || token.length > 128 || !/^[A-Za-z0-9_-]+$/.test(token)) notFound();
 
-  const b = await loadOrderTickets(createAdminClient(), { manageToken: token });
+  const db = createAdminClient();
+  const b = await loadOrderTickets(db, { manageToken: token });
   if (!b) notFound();
   const { order, event, brand, tickets } = b;
   const paid = order.status === "paid";
+  // Sin pago confirmado aún no hay boletos: se cuentan las personas inscritas.
+  let people = tickets.length;
+  if (!paid) {
+    const { count } = await db.from("attendees").select("id", { count: "exact", head: true }).eq("order_id", order.id);
+    people = count ?? 0;
+  }
   const when = formatEventWhen(event.startsAt, event.timezone);
   const place = [event.venueName, event.venueAddress, event.city].filter(Boolean).join(" · ");
 
@@ -65,7 +72,7 @@ export default async function OrderTicketsPage({
           {place && <p className="mt-1 flex items-start gap-1.5 text-sm text-muted"><MapPin className="mt-0.5 h-4 w-4 shrink-0" />{place}</p>}
           <p className="mt-3 flex items-center gap-1.5 text-sm text-muted">
             <Users className="h-4 w-4 text-gold" />
-            {tickets.length} {tickets.length === 1 ? "asistente" : "asistentes"} · una compra, {tickets.length === 1 ? "un boleto" : "un boleto por persona"}
+            {people} {people === 1 ? "asistente" : "asistentes"} · una compra, {people === 1 ? "un boleto" : "un boleto por persona"}
           </p>
         </div>
       </div>
