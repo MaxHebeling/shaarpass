@@ -36,7 +36,7 @@ export async function POST(req: Request) {
   // RLS: si no es miembro del org, no verá el boleto.
   const { data: ticket } = await db
     .from("tickets")
-    .select("id, status, event_id, events(title, safetix_enabled), ticket_types(name), attendees(first_name, last_name)")
+    .select("id, status, event_id, events(title, safetix_enabled), ticket_types(name), attendees(first_name, last_name), ticket_number")
     .eq("qr_token", bearer)
     .maybeSingle();
 
@@ -52,7 +52,7 @@ export async function POST(req: Request) {
   const tt = ticket.ticket_types as unknown as { name: string } | null;
   const at = ticket.attendees as unknown as { first_name: string | null; last_name: string | null } | null;
   const who = [at?.first_name, at?.last_name].filter(Boolean).join(" ") || null;
-  const meta = { event: ev?.title, type: tt?.name, attendee: who };
+  const meta = { event: ev?.title, type: tt?.name, attendee: who, ticketNumber: (ticket as { ticket_number?: string | null }).ticket_number ?? null };
 
   // Boleto anulado o reembolsado → no entra a ningún día.
   if (ticket.status === "void" || ticket.status === "refunded") {

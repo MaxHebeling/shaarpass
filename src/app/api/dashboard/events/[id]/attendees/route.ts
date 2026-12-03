@@ -12,13 +12,16 @@ function csv(value: unknown): string {
 }
 
 interface TicketRow {
+  ticket_number?: string | null;
+  order_id?: string | null;
+  created_at?: string | null;
   status: string;
   checked_in_at: string | null;
   ticket_types: { name: string } | null;
   attendees: { first_name: string | null; last_name: string | null; email: string | null } | null;
   orders: {
     buyer_name: string | null; buyer_email: string | null; buyer_phone: string | null;
-    buyer_city: string | null; buyer_country: string | null; paid_at: string | null; payment_method: string | null;
+    buyer_city: string | null; buyer_country: string | null; paid_at: string | null; payment_method: string | null; status?: string | null;
     custom_data: Record<string, string> | null;
   } | null;
 }
@@ -44,12 +47,15 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   // Una fila por boleto emitido (asistente). Datos del asistente si existen, si no del comprador.
   const { data: ticketData } = await admin
     .from("tickets")
-    .select("status, checked_in_at, ticket_types(name), attendees(first_name, last_name, email), orders(buyer_name, buyer_email, buyer_phone, buyer_city, buyer_country, paid_at, payment_method, custom_data)")
+    .select("ticket_number, order_id, created_at, status, checked_in_at, ticket_types(name), attendees(first_name, last_name, email), orders(buyer_name, buyer_email, buyer_phone, buyer_city, buyer_country, paid_at, payment_method, status, custom_data)")
     .eq("event_id", id)
     .in("status", ["valid", "checked_in"]);
   const tickets = (ticketData ?? []) as unknown as TicketRow[];
 
-  const header = ["Nombre", "Correo", "Teléfono", "Ciudad", "País", "Tipo de boleto", "Estado", "Check-in", "Fecha de compra", "Método de pago", ...customFields.map((f) => f.label)];
+  // Una fila por PERSONA (boleto), aunque venga de una compra grupal.
+  const header = ["Nombre", "Correo", "Teléfono", "Ciudad", "País", "Tipo de boleto", "Estado", "Check-in", "Fecha de compra", "Método de pago",
+    "N.º de boleto", "Orden", "Comprador responsable", "Correo del comprador", "Estado de pago", "Fecha de inscripción",
+    ...customFields.map((f) => f.label)];
   const rows = tickets.map((t) => {
     const a = t.attendees;
     const o = t.orders;
@@ -59,7 +65,11 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     const checkin = t.checked_in_at ? new Date(t.checked_in_at).toLocaleString("es-MX") : "";
     const compra = o?.paid_at ? new Date(o.paid_at).toLocaleString("es-MX") : "";
     const cd = o?.custom_data ?? {};
-    return [nombre, correo, o?.buyer_phone ?? "", o?.buyer_city ?? "", o?.buyer_country ?? "", t.ticket_types?.name ?? "", estado, checkin, compra, o?.payment_method ?? "", ...customFields.map((f) => cd[f.key] ?? "")];
+    const pago = o?.status === "paid" ? "Pagado" : o?.status ?? "";
+    const inscripcion = t.created_at ? new Date(t.created_at).toLocaleString("es-MX") : "";
+    return [nombre, correo, o?.buyer_phone ?? "", o?.buyer_city ?? "", o?.buyer_country ?? "", t.ticket_types?.name ?? "", estado, checkin, compra, o?.payment_method ?? "",
+      t.ticket_number ?? "", t.order_id ? t.order_id.slice(0, 8).toUpperCase() : "", o?.buyer_name ?? "", o?.buyer_email ?? "", pago, inscripcion,
+      ...customFields.map((f) => cd[f.key] ?? "")];
   });
 
   // BOM para que Excel abra los acentos correctamente.

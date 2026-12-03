@@ -2,12 +2,16 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { validateAttendees } from "@/lib/ticketing/attendees";
 
 export const runtime = "nodejs";
 
 const Body = z.object({
   ticketTypeId: z.string().uuid(),
-  buyerName: z.string().trim().min(1).max(120),
+  // El boleto es personal: nombre(s) y apellido(s) del asistente obligatorios.
+  firstName: z.string().max(200),
+  lastName: z.string().max(200),
+  buyerName: z.string().trim().max(120).optional(),
   buyerEmail: z.string().email().optional().or(z.literal("")),
   amountCents: z.number().int().min(0).max(100_000_00),
   method: z.enum(["efectivo", "tarjeta"]),
@@ -20,7 +24,11 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const { id } = await params;
   const parsed = Body.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "Datos inválidos" }, { status: 400 });
-  const { ticketTypeId, buyerName, buyerEmail, amountCents, method } = parsed.data;
+  const { ticketTypeId, buyerEmail, amountCents, method } = parsed.data;
+  const check = validateAttendees([{ ticketTypeId, quantity: 1 }], [{ ticketTypeId, firstName: parsed.data.firstName, lastName: parsed.data.lastName }]);
+  if (!check.ok) return NextResponse.json({ error: check.error.replace(/^Boleto 1: /, "") }, { status: 400 });
+  const attendee = check.clean[0];
+  const buyerName = parsed.data.buyerName || `${attendee.firstName} ${attendee.lastName}`;
 
   const sb = await createClient();
   const { data: { user } } = await sb.auth.getUser();
@@ -57,11 +65,22 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   if (orderErr || !order) return NextResponse.json({ error: "No se pudo crear el registro" }, { status: 500 });
 
   await db.from("order_items").insert({ order_id: order.id, ticket_type_id: ticketTypeId, quantity: 1, unit_price_cents: amountCents });
+  // El asistente se registra ANTES de emitir: el trigger de 0015 lo liga al boleto.
+  const { error: attErr } = await db.from("attendees").insert({
+    order_id: order.id, ticket_type_id: ticketTypeId, position: 1,
+    first_name: attendee.firstName, last_name: attendee.lastName, email: buyerEmail || null,
+  });
+  if (attErr) {
+    await db.from("order_items").delete().eq("order_id", order.id);
+    await db.from("orders").delete().eq("id", order.id);
+    return NextResponse.json({ error: "No se pudo registrar al asistente" }, { status: 500 });
+  }
 
   // Emite el boleto (crea el ticket con QR + incrementa vendidos; respeta el cupo).
   const { error: confirmErr } = await db.rpc("confirm_order_paid", { p_order_id: order.id, p_payment_intent_id: null });
   if (confirmErr) {
     // Sin cupo u otro error: limpia la orden a medias.
+    await db.from("attendees").delete().eq("order_id", order.id);
     await db.from("order_items").delete().eq("order_id", order.id);
     await db.from("orders").delete().eq("id", order.id);
     const sinCupo = confirmErr.message.includes("overselling");

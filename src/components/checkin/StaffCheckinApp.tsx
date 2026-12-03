@@ -25,10 +25,10 @@ function InstallButton() {
 }
 
 interface EventInfo { title: string; coverImage: string | null; startsAt: string; timezone: string; city: string | null; region: string | null; isOnline: boolean; }
-interface ScanResult { result: "ok" | "already" | "invalid" | "pending"; message: string; attendee?: string | null; type?: string | null; at?: string | null; gate?: string | null; detail?: string | null; }
+interface ScanResult { result: "ok" | "already" | "invalid" | "pending"; message: string; attendee?: string | null; ticketNumber?: string | null; type?: string | null; at?: string | null; gate?: string | null; detail?: string | null; }
 interface QueuedScan { token: string; manual: boolean; at: string; }
 interface Stats { registered: number; checkedIn: number; pending: number; total: number; }
-interface SearchHit { qrToken: string; name: string; type: string; status: string; }
+interface SearchHit { qrToken: string; name: string; type: string; status: string; ticketNumber?: string | null; buyer?: string | null; }
 
 export function StaffCheckinApp({ token, staffName, gate, event }: { token: string; staffName: string; gate: string | null; event: EventInfo }) {
   const [result, setResult] = useState<ScanResult | null>(null);
@@ -228,7 +228,7 @@ export function StaffCheckinApp({ token, staffName, gate, event }: { token: stri
         </div>
       ) : (
         <div className="mt-4">
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Nombre, correo, teléfono o # de boleto"
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Nombre del asistente, correo, teléfono o N.º de boleto"
             className="w-full rounded-2xl border border-line bg-surface/60 px-4 py-3.5 text-sm outline-none focus:border-fuchsia/60" />
           <div className="mt-3 space-y-2">
             {searching && <div className="flex justify-center py-4"><Loader2 className="h-5 w-5 animate-spin text-muted" /></div>}
@@ -237,7 +237,7 @@ export function StaffCheckinApp({ token, staffName, gate, event }: { token: stri
               <div key={h.qrToken} className="glass flex items-center justify-between gap-3 rounded-2xl p-3">
                 <div className="min-w-0">
                   <div className="truncate font-medium">{h.name}</div>
-                  <div className="text-xs text-muted">{h.type} · {h.status === "checked_in" ? "Ya ingresó" : h.status === "valid" ? "Válido" : h.status}</div>
+                  <div className="text-xs text-muted">{h.type}{h.ticketNumber ? ` · ${h.ticketNumber}` : ""}{h.buyer && h.buyer !== h.name ? ` · compró ${h.buyer}` : ""} · {h.status === "checked_in" ? "Ya ingresó" : h.status === "valid" ? "Válido" : h.status}</div>
                 </div>
                 {h.status === "valid" ? (
                   <button onClick={() => submit(h.qrToken, true)} className="brand-gradient shrink-0 rounded-xl px-3.5 py-2.5 text-xs font-semibold text-ink">Registrar</button>
@@ -274,6 +274,7 @@ export function StaffCheckinApp({ token, staffName, gate, event }: { token: stri
             <div className="mt-5 font-display text-3xl font-bold">{result.message}</div>
             {result.attendee && <div className="mt-2 text-xl font-medium">{result.attendee}</div>}
             {result.type && <div className="mt-1 text-base text-white/85">{result.type}</div>}
+            {result.ticketNumber && <div className="mt-1 font-mono text-sm text-white/70">{result.ticketNumber}</div>}
             {result.detail && <div className="mt-2 rounded-full bg-black/20 px-4 py-1.5 text-base font-medium">{result.detail}</div>}
             {result.at && <div className="mt-3 text-sm text-white/80">{result.result === "already" ? "Ingreso previo: " : "Hora: "}{new Date(result.at).toLocaleTimeString("es-MX")}{result.gate ? ` · ${result.gate}` : ""}</div>}
           </motion.div>

@@ -15,19 +15,21 @@ async function orderState(paymentIntentId: string | undefined): Promise<{
   kind: "paid" | "awaiting" | "pending" | "unknown";
   method: string | null;
   voucherUrl: string | null;
+  manageToken?: string | null;
 }> {
   if (!paymentIntentId) return { kind: "unknown", method: null, voucherUrl: null };
   try {
     const admin = createAdminClient();
     const { data } = await admin
       .from("orders")
-      .select("status, payment_method, voucher_url")
+      .select("status, payment_method, voucher_url, manage_token")
       .eq("stripe_payment_intent_id", paymentIntentId)
       .maybeSingle();
     if (!data) return { kind: "unknown", method: null, voucherUrl: null };
     const method = (data.payment_method as string | null) ?? null;
     const voucherUrl = (data.voucher_url as string | null) ?? null;
-    if (data.status === "paid") return { kind: "paid", method, voucherUrl };
+    // El PaymentIntent solo lo conoce quien acaba de pagar (vuelve de Stripe con él).
+    if (data.status === "paid") return { kind: "paid", method, voucherUrl, manageToken: (data.manage_token as string | null) ?? null };
     if (data.status === "awaiting_payment") return { kind: "awaiting", method, voucherUrl };
     if (data.status === "pending") return { kind: "pending", method, voucherUrl };
     return { kind: "unknown", method, voucherUrl };
@@ -88,8 +90,16 @@ export default async function GraciasPage({
           <>
             <h1 className="mt-6 font-display text-3xl font-bold sm:text-4xl">¡Listo! 🎉</h1>
             <p className="mx-auto mt-3 max-w-sm text-muted">
-              Tu compra se procesó. Te enviamos los boletos con su código QR a tu correo.
+              Tu compra se procesó. Generamos un boleto personalizado por cada asistente y te los enviamos a tu correo.
             </p>
+            {state.manageToken && (
+              <Link
+                href={`/orden/${state.manageToken}`}
+                className="brand-gradient mt-5 inline-flex items-center gap-2 rounded-full px-6 py-3 font-semibold text-ink transition hover:scale-[1.02]"
+              >
+                Ver y descargar mis boletos
+              </Link>
+            )}
           </>
         )}
 

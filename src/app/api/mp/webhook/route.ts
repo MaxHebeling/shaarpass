@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { sendTicketEmail } from "@/lib/email/tickets";
-import { attendeesLinkForOrder } from "@/lib/protocol/data";
+import { sendOrderTicketsEmail } from "@/lib/email/orderTickets";
 import { getSellerToken, getPayment } from "@/lib/mp/client";
 import { verifyMpSignature } from "@/lib/mp/webhook";
 
@@ -52,27 +51,11 @@ async function handle(req: Request): Promise<NextResponse> {
     const { error } = await db.rpc("confirm_order_paid", { p_order_id: orderId, p_payment_intent_id: `mp_${paymentId}` });
     if (error) return NextResponse.json({ error: error.message }, { status: 500 }); // reintenta
 
-    const { data: order } = await db
-      .from("orders")
-      .select("buyer_email, buyer_name, buyer_country, event_id, total_cents, currency, events(title, slug, cover_image, starts_at, timezone, safetix_enabled), organizations(name, logo_url, white_label)")
-      .eq("id", orderId).single();
-    const { data: tks } = await db.from("tickets").select("qr_token, ticket_types(name)").eq("order_id", orderId);
-    if (order && tks?.length) {
-      const ev = order.events as unknown as { title: string; slug: string; cover_image: string | null; starts_at: string; timezone: string; safetix_enabled: boolean };
-      const og = order.organizations as unknown as { name: string; logo_url: string | null; white_label: boolean } | null;
-      await sendTicketEmail({
-        to: order.buyer_email,
-        eventTitle: ev?.title ?? "Tu evento",
-        eventDate: ev?.starts_at ? new Date(ev.starts_at).toLocaleDateString("es-MX", { day: "numeric", month: "long", year: "numeric", timeZone: ev.timezone }) : "",
-        coverImage: ev?.cover_image ?? null, eventSlug: ev?.slug ?? null,
-        currency: order.currency, totalCents: order.total_cents, safetix: ev?.safetix_enabled,
-        logoUrl: og?.logo_url ?? null, brand: og?.name ?? null, whiteLabel: og?.white_label ?? false,
-        tickets: tks.map((t) => ({ qr_token: t.qr_token, typeName: (t.ticket_types as unknown as { name: string } | null)?.name ?? "Boleto" })),
-        attendeesUrl: await attendeesLinkForOrder(db, orderId),
-      });
+    const sent = await sendOrderTicketsEmail(db, orderId);
+    if (sent?.order.eventId) {
       try {
         const { sendWelcome } = await import("@/lib/email/campaignSend");
-        await sendWelcome(db, order.event_id, { email: order.buyer_email, name: order.buyer_name, country: order.buyer_country });
+        await sendWelcome(db, sent.order.eventId, { email: sent.order.buyerEmail, name: sent.order.buyerName, country: sent.order.buyerCountry });
       } catch { /* best-effort */ }
     }
   } else if (payment.status === "rejected" || payment.status === "cancelled") {

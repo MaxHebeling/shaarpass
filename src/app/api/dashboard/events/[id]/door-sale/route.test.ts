@@ -44,7 +44,7 @@ function setup() {
 function post(body: Record<string, unknown> = {}) {
   return POST(new Request(`https://www.shaarpass.io/api/dashboard/events/${EVENT_ID}/door-sale`, {
     method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ ticketTypeId: TYPE_ID, buyerName: "Juan Pérez", amountCents: 200000, method: "efectivo", ...body }),
+    body: JSON.stringify({ ticketTypeId: TYPE_ID, firstName: "Juan", lastName: "Pérez", amountCents: 200000, method: "efectivo", ...body }),
   }), { params: Promise.resolve({ id: EVENT_ID }) });
 }
 
@@ -72,6 +72,22 @@ describe("door-sale", () => {
     const res = await post();
     expect(res.status).toBe(409);
     expect(h.db.queries.some((q) => q.table === "orders" && q.op === "delete")).toBe(true);
+  });
+
+  it("registra al asistente (nombre y apellido) antes de emitir el boleto", async () => {
+    const res = await post();
+    expect(res.status).toBe(200);
+    const att = h.db.queries.find((q) => q.table === "attendees" && q.op === "insert");
+    expect(att?.payload).toMatchObject({ order_id: ORDER_ID, ticket_type_id: TYPE_ID, position: 1, first_name: "Juan", last_name: "Pérez" });
+    const order = h.db.queries.find((q) => q.table === "orders" && q.op === "insert");
+    expect(order?.payload).toMatchObject({ buyer_name: "Juan Pérez" });
+  });
+
+  it("sin apellido → 400 y no crea orden", async () => {
+    const res = await post({ lastName: "  " });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatch(/apellido/i);
+    expect(h.db.queries.some((q) => q.table === "orders" && q.op === "insert")).toBe(false);
   });
 
   it("no miembro → 403", async () => {
