@@ -9,7 +9,8 @@ interface DoorType { id: string; name: string; price_cents: number }
  *  (efectivo o tarjeta en puerta) el día del evento. No pasa por Stripe. */
 export function DoorSale({ eventId, ticketTypes }: { eventId: string; ticketTypes: DoorType[] }) {
   const [typeId, setTypeId] = useState(ticketTypes[0]?.id ?? "");
-  const [name, setName] = useState("");
+  const [firstName, setFirstName] = useState("");
+  const [lastName, setLastName] = useState("");
   const [email, setEmail] = useState("");
   const [amount, setAmount] = useState(""); // en pesos
   const [method, setMethod] = useState<"efectivo" | "tarjeta">("efectivo");
@@ -28,7 +29,8 @@ export function DoorSale({ eventId, ticketTypes }: { eventId: string; ticketType
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ticketTypeId: typeId,
-          buyerName: name,
+          firstName,
+          lastName,
           buyerEmail: email || undefined,
           amountCents: Math.round(Number(amount || "0") * 100),
           method,
@@ -37,7 +39,7 @@ export function DoorSale({ eventId, ticketTypes }: { eventId: string; ticketType
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || `No se pudo registrar (HTTP ${res.status})`);
       setDoneToken(data.ticketToken ?? "");
-      setName(""); setEmail(""); setAmount("");
+      setFirstName(""); setLastName(""); setEmail(""); setAmount("");
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -69,11 +71,15 @@ export function DoorSale({ eventId, ticketTypes }: { eventId: string; ticketType
             className="w-full rounded-xl border border-line bg-surface/60 px-3 py-2.5 text-sm outline-none focus:border-fuchsia/60">
             {ticketTypes.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
           </select>
-          <div className="grid grid-cols-2 gap-3">
-            <input value={name} onChange={(e) => setName(e.target.value)} required maxLength={120} placeholder="Nombre del asistente"
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <input value={firstName} onChange={(e) => setFirstName(e.target.value)} required maxLength={60} placeholder="Nombre(s) del asistente *"
+              aria-label="Nombre(s) del asistente" autoComplete="off"
+              className="rounded-xl border border-line bg-surface/60 px-3 py-2.5 text-sm outline-none focus:border-fuchsia/60" />
+            <input value={lastName} onChange={(e) => setLastName(e.target.value)} required maxLength={60} placeholder="Apellido(s) *"
+              aria-label="Apellido(s) del asistente" autoComplete="off"
               className="rounded-xl border border-line bg-surface/60 px-3 py-2.5 text-sm outline-none focus:border-fuchsia/60" />
             <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Correo (opcional)"
-              className="rounded-xl border border-line bg-surface/60 px-3 py-2.5 text-sm outline-none focus:border-fuchsia/60" />
+              className="sm:col-span-2 rounded-xl border border-line bg-surface/60 px-3 py-2.5 text-sm outline-none focus:border-fuchsia/60" />
           </div>
           <div className="grid grid-cols-2 gap-3">
             <input type="number" min={0} step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} required placeholder="Monto cobrado (ej. 2000)"
@@ -85,7 +91,7 @@ export function DoorSale({ eventId, ticketTypes }: { eventId: string; ticketType
             </select>
           </div>
           {error && <p className="text-sm text-fuchsia">{error}</p>}
-          <button type="submit" disabled={busy || !name || !amount}
+          <button type="submit" disabled={busy || !firstName.trim() || !lastName.trim() || !amount}
             className="brand-gradient flex w-full items-center justify-center gap-2 rounded-2xl py-3 font-semibold text-ink transition hover:scale-[1.01] disabled:opacity-50">
             {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <DoorOpen className="h-4 w-4" />} Emitir boleto en puerta
           </button>

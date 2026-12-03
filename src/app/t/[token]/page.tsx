@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
-import { ShieldCheck, Loader2, RefreshCw, Send, Tag, Image as ImageIcon, Calendar, Share2 } from "lucide-react";
+import { ShieldCheck, Loader2, RefreshCw, Send, Tag, Image as ImageIcon, Calendar, Share2, Download } from "lucide-react";
 import { SellerPayoutButton } from "@/components/resale/SellerPayoutButton";
 
 interface TicketEvent { title: string; slug: string; startsAt: string; endsAt: string; timezone: string; coverImage: string | null; typeName: string | null; }
@@ -20,6 +20,7 @@ export default function MobileTicketPage() {
   const [error, setError] = useState(false);
   const [brand, setBrand] = useState<{ name: string; logoUrl: string | null; whiteLabel: boolean } | null>(null);
   const [ev, setEv] = useState<TicketEvent | null>(null);
+  const [holder, setHolder] = useState<{ name: string | null; number: string | null }>({ name: null, number: null });
   // Gestión: transferir / revender
   const [open, setOpen] = useState<"none" | "transfer" | "resale">("none");
   const [toEmail, setToEmail] = useState("");
@@ -54,13 +55,14 @@ export default function MobileTicketPage() {
       setPayload(data.payload);
       if (data.brand) setBrand(data.brand);
       if (data.event) setEv(data.event);
+      setHolder({ name: data.attendeeName ?? null, number: data.ticketNumber ?? null });
       setSecsLeft(15);
     } catch { setError(true); }
   }
 
   function shareTicket() {
     const url = typeof window !== "undefined" ? window.location.href : "";
-    const text = `🎟️ Mi boleto para ${ev?.title ?? "el evento"}: ${url}`;
+    const text = `🎟️ ${holder.name ? `${holder.name}, este es tu boleto` : "Boleto"} para ${ev?.title ?? "el evento"}: ${url}`;
     if (typeof navigator !== "undefined" && navigator.share) {
       navigator.share({ title: ev?.title ?? "Mi boleto", text, url }).catch(() => {});
     } else {
@@ -83,7 +85,15 @@ export default function MobileTicketPage() {
             <><span className="brand-gradient grid h-7 w-7 place-items-center rounded-lg text-ink text-xs">SP</span> ShaarPass</>
           )}
         </div>
-        <p className="mb-5 text-xs text-muted">Tu boleto · preséntalo en la entrada</p>
+        <p className="mb-5 text-xs text-muted">Boleto personal · preséntalo en la entrada</p>
+
+        {holder.name && (
+          <div className="mb-4 rounded-2xl border border-line bg-surface/40 px-4 py-3">
+            <div className="text-[11px] uppercase tracking-wide text-muted">Asistente</div>
+            <div className="font-display text-xl font-bold leading-tight">{holder.name}</div>
+            {holder.number && <div className="mt-0.5 font-mono text-xs text-gold">N.º {holder.number}</div>}
+          </div>
+        )}
 
         {/* Diseño oficial del evento */}
         {ev && (
@@ -133,6 +143,12 @@ export default function MobileTicketPage() {
             className="mt-4 flex w-full items-center justify-center gap-2 rounded-2xl border border-line py-3 text-sm font-medium transition hover:border-white/20">
             <Share2 className="h-4 w-4" /> Enviar boleto por WhatsApp
           </button>
+        )}
+        {payload && (
+          <a href={`/api/ticket/pdf?token=${encodeURIComponent(token)}`}
+            className="mt-2 flex w-full items-center justify-center gap-2 rounded-2xl border border-line py-3 text-sm font-medium transition hover:border-white/20">
+            <Download className="h-4 w-4" /> Descargar boleto (PDF)
+          </a>
         )}
 
         {/* Gestión del boleto */}

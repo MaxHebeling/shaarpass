@@ -7,6 +7,7 @@ import { formatDayRange } from "@/lib/datetime";
 import { createClient } from "@/lib/supabase/server";
 import { PromoManager, type PromoRow } from "@/components/dashboard/PromoManager";
 import { OrdersPanel, type OrderRow } from "@/components/dashboard/OrdersPanel";
+import { AttendeesPanel } from "@/components/dashboard/AttendeesPanel";
 import { SeatBuilder, type TierOption } from "@/components/dashboard/SeatBuilder";
 import { EventVenueMap, type PublishedMap, type ZonePrice } from "@/components/dashboard/EventVenueMap";
 import { ServicesManager, type ServiceRow } from "@/components/dashboard/ServicesManager";
@@ -22,6 +23,7 @@ import { StaffPanel, type StaffRow } from "@/components/dashboard/StaffPanel";
 import { DoorSale } from "@/components/dashboard/DoorSale";
 import { CustomFieldsEditor } from "@/components/dashboard/CustomFieldsEditor";
 import { parseCustomFields } from "@/lib/ticketing/customFields";
+import { attendeeDisplayName } from "@/lib/ticketing/attendees";
 import { CheckinAnalytics, type Bucket, type RecentScan } from "@/components/dashboard/CheckinAnalytics";
 import { ShareEvent } from "@/components/dashboard/ShareEvent";
 
@@ -161,12 +163,12 @@ export default async function EventManagePage({ params }: { params: Promise<{ id
     db.from("tickets").select("id", { count: "exact", head: true }).eq("event_id", id).in("status", ["valid", "checked_in"]),
   ]);
   const { data: logs } = await db.from("checkin_log")
-    .select("at, gate, tickets(ticket_types(name), orders(buyer_name))")
+    .select("at, gate, tickets(ticket_types(name), attendees(first_name, last_name), orders(buyer_name))")
     .eq("event_id", id).order("at", { ascending: false }).limit(500);
 
   const tz = event.timezone || "America/Mexico_City";
   const byGate = new Map<string, number>(), byType = new Map<string, number>(), byHour = new Map<number, number>();
-  type LogRow = { at: string; gate: string | null; tickets: { ticket_types: { name: string } | null; orders: { buyer_name: string | null } | null } | null };
+  type LogRow = { at: string; gate: string | null; tickets: { ticket_types: { name: string } | null; attendees: { first_name: string | null; last_name: string | null } | null; orders: { buyer_name: string | null } | null } | null };
   for (const l of (logs ?? []) as unknown as LogRow[]) {
     byGate.set(l.gate || "General", (byGate.get(l.gate || "General") ?? 0) + 1);
     const tname = l.tickets?.ticket_types?.name ?? "Boleto";
@@ -178,7 +180,7 @@ export default async function EventManagePage({ params }: { params: Promise<{ id
   const byHourArr: Bucket[] = [...byHour.entries()].sort((a, b) => a[0] - b[0]).slice(-12).map(([ms, c]) => ({ label: hourLabel(ms), count: c }));
   const toBuckets = (m: Map<string, number>): Bucket[] => [...m.entries()].sort((a, b) => b[1] - a[1]).map(([label, count]) => ({ label, count }));
   const recent: RecentScan[] = ((logs ?? []) as unknown as LogRow[]).slice(0, 10).map((l) => ({
-    name: l.tickets?.orders?.buyer_name || "Asistente", type: l.tickets?.ticket_types?.name || "Boleto", gate: l.gate, at: l.at,
+    name: attendeeDisplayName(l.tickets?.attendees ?? null) || l.tickets?.orders?.buyer_name || "Asistente", type: l.tickets?.ticket_types?.name || "Boleto", gate: l.gate, at: l.at,
   }));
 
   // Campañas + datos para segmentación.
@@ -308,6 +310,7 @@ export default async function EventManagePage({ params }: { params: Promise<{ id
                     <Download className="h-4 w-4" /> Descargar asistentes (CSV)
                   </a>
                 </div>
+                <AttendeesPanel eventId={id} />
                 <OrdersPanel eventId={id} currency={event.currency} cancelled={event.status === "cancelled"} initial={orders ?? []} />
               </div>
             ),

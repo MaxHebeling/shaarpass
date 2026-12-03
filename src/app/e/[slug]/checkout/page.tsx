@@ -4,12 +4,13 @@ import { useEffect, useMemo, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { Elements, PaymentElement, useStripe, useElements } from "@stripe/react-stripe-js";
-import { ArrowLeft, Loader2, ShieldCheck, Lock } from "lucide-react";
+import { ArrowLeft, Loader2, ShieldCheck, Lock, Users, UserCheck } from "lucide-react";
 import { getStripePromise } from "@/lib/stripe/browser";
 import { createClient } from "@/lib/supabase/browser";
 import { money } from "@/lib/money";
 import { ourFeeCents } from "@/lib/ticketing/feeMath";
 import { parseCustomFields, type CustomField } from "@/lib/ticketing/customFields";
+import { attendeeSlots, nameFieldError, MAX_NAME_LENGTH } from "@/lib/ticketing/attendees";
 
 interface CartItem { ticketTypeId: string; name: string; price_cents: number; quantity: number; seatIds?: string[]; eventSeatIds?: string[]; seatLabels?: string[]; }
 interface Cart { eventId: string; eventSlug: string; currency: string; items: CartItem[]; }
@@ -45,6 +46,9 @@ export default function CheckoutPage() {
   // Campos de registro personalizados del evento.
   const [customFields, setCustomFields] = useState<CustomField[]>([]);
   const [customData, setCustomData] = useState<Record<string, string>>({});
+  // Registro de asistentes: un nombre + apellido por boleto (independiente del comprador).
+  const [people, setPeople] = useState<{ firstName: string; lastName: string }[]>([]);
+  const [showErrors, setShowErrors] = useState(false);
 
   useEffect(() => {
     const raw = sessionStorage.getItem(`cart:${slug}`);
@@ -65,6 +69,16 @@ export default function CheckoutPage() {
         setCustomFields(parseCustomFields(row?.custom_fields));
       });
   }, [cart]);
+
+  const slots = useMemo(() => (cart ? attendeeSlots(cart.items) : []), [cart]);
+  // Mantiene un lugar por boleto si cambia la cantidad (conserva lo ya escrito).
+  useEffect(() => {
+    setPeople((prev) => slots.map((_, i) => prev[i] ?? { firstName: "", lastName: "" }));
+  }, [slots]);
+  const missingPeople = slots.filter((_, i) => nameFieldError(people[i]?.firstName ?? "") || nameFieldError(people[i]?.lastName ?? "")).length;
+  function setPerson(i: number, field: "firstName" | "lastName", value: string) {
+    setPeople((prev) => prev.map((p, j) => (j === i ? { ...p, [field]: value } : p)));
+  }
 
   const totals = useMemo(() => {
     if (!cart) return { count: 0, gross: 0, discount: 0, subtotal: 0, fee: 0, servicesTotal: 0, total: 0 };
@@ -107,6 +121,7 @@ export default function CheckoutPage() {
   async function startPayment(e: React.FormEvent) {
     e.preventDefault();
     if (!cart) return;
+    if (missingPeople > 0) { setShowErrors(true); setError("Completa el nombre y apellido de cada asistente para continuar."); return; }
     setLoading(true);
     setError(null);
     try {
@@ -129,12 +144,17 @@ export default function CheckoutPage() {
           queueToken: sessionStorage.getItem(`queue:${cart.eventId}`) ?? undefined,
           presaleCode: presaleCode || undefined,
           customData: customFields.length ? customData : undefined,
+          attendees: slots.map((slot, i) => ({ ticketTypeId: slot.ticketTypeId, firstName: people[i]?.firstName ?? "", lastName: people[i]?.lastName ?? "" })),
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || data.error || "No se pudo iniciar el pago");
       // Evento gratis: ya se emitieron los boletos, sin pago → directo a gracias.
-      if (data.free) { sessionStorage.removeItem(`cart:${slug}`); router.push(`/e/${slug}/gracias`); return; }
+      if (data.free) {
+        sessionStorage.removeItem(`cart:${slug}`);
+        router.push(data.manageToken ? `/orden/${data.manageToken}?nuevo=1` : `/e/${slug}/gracias`);
+        return;
+      }
       // Mercado Pago: redirige al checkout hospedado por MP (tarjeta/OXXO/SPEI/MSI).
       if (data.mpInitPoint) { sessionStorage.removeItem(`cart:${slug}`); window.location.href = data.mpInitPoint; return; }
       if (!data.clientSecret) throw new Error("Falta configurar Stripe (claves de pago).");
@@ -249,6 +269,7 @@ export default function CheckoutPage() {
       {/* Paso email → pago */}
       {!clientSecret ? (
         <form onSubmit={startPayment} className="mt-6 space-y-4">
+          <h2 className="font-display text-lg font-semibold">Datos del comprador</h2>
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="mb-1.5 block text-xs text-muted">Nombre *</label>
@@ -286,6 +307,57 @@ export default function CheckoutPage() {
             <input type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} maxLength={30} placeholder="+54 9 387 123 4567"
               className="w-full rounded-xl border border-line bg-surface/60 px-4 py-3 text-sm outline-none focus:border-fuchsia/60" />
           </div>
+          {/* Registro de asistentes: un boleto personalizado por persona */}
+          <section aria-labelledby="asistentes-titulo" className="space-y-3 border-t border-line pt-5">
+            <div>
+              <h2 id="asistentes-titulo" className="flex items-center gap-2 font-display text-lg font-semibold">
+                <Users className="h-5 w-5 text-gold" /> Registro de asistentes
+              </h2>
+              <p className="mt-1 text-sm text-muted">Completa los datos de cada persona que asistirá al evento.</p>
+            </div>
+            {slots.map((slot, i) => {
+              const p = people[i] ?? { firstName: "", lastName: "" };
+              const fe = showErrors ? nameFieldError(p.firstName) : null;
+              const le = showErrors ? nameFieldError(p.lastName) : null;
+              return (
+                <fieldset key={i} className="glass rounded-2xl p-4">
+                  <legend className="sr-only">Boleto {slot.index} — Asistente {slot.index}</legend>
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-sm font-semibold">
+                      Boleto {slot.index} — Asistente {slot.index}
+                      <span className="ml-2 text-xs font-normal text-muted">{slot.typeName}</span>
+                    </div>
+                    {i === 0 && (firstName || lastName) && (
+                      <button type="button" onClick={() => setPeople((prev) => prev.map((x, j) => (j === 0 ? { firstName, lastName } : x)))}
+                        className="flex items-center gap-1 rounded-full border border-line px-2.5 py-1 text-xs text-muted transition hover:border-white/20 hover:text-fg">
+                        <UserCheck className="h-3.5 w-3.5" /> Usar mis datos
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label htmlFor={`att-${i}-first`} className="mb-1.5 block text-xs text-muted">Nombre(s) *</label>
+                      <input id={`att-${i}-first`} required value={p.firstName} maxLength={MAX_NAME_LENGTH} autoComplete="off"
+                        aria-invalid={!!fe} aria-describedby={fe ? `att-${i}-first-err` : undefined}
+                        onChange={(e) => setPerson(i, "firstName", e.target.value)}
+                        className={`w-full rounded-xl border bg-surface/60 px-4 py-3 text-base outline-none focus:border-fuchsia/60 sm:text-sm ${fe ? "border-fuchsia" : "border-line"}`} />
+                      {fe && <p id={`att-${i}-first-err`} className="mt-1 text-xs text-fuchsia">{fe}</p>}
+                    </div>
+                    <div>
+                      <label htmlFor={`att-${i}-last`} className="mb-1.5 block text-xs text-muted">Apellido(s) *</label>
+                      <input id={`att-${i}-last`} required value={p.lastName} maxLength={MAX_NAME_LENGTH} autoComplete="off"
+                        aria-invalid={!!le} aria-describedby={le ? `att-${i}-last-err` : undefined}
+                        onChange={(e) => setPerson(i, "lastName", e.target.value)}
+                        className={`w-full rounded-xl border bg-surface/60 px-4 py-3 text-base outline-none focus:border-fuchsia/60 sm:text-sm ${le ? "border-fuchsia" : "border-line"}`} />
+                      {le && <p id={`att-${i}-last-err`} className="mt-1 text-xs text-fuchsia">{le}</p>}
+                    </div>
+                  </div>
+                </fieldset>
+              );
+            })}
+            <p className="text-xs text-muted">Se generará un boleto personalizado por cada asistente.</p>
+          </section>
+
           {customFields.map((f) => (
             <div key={f.key}>
               <label className="mb-1.5 block text-xs text-muted">{f.label}{f.required ? " *" : ""}</label>
@@ -319,9 +391,14 @@ export default function CheckoutPage() {
               className="w-full rounded-xl border border-line bg-surface/60 px-4 py-3 text-sm uppercase outline-none focus:border-fuchsia/60"
             />
           </div>
-          {error && <p className="text-sm text-fuchsia">{error}</p>}
+          {error && <p role="alert" className="text-sm text-fuchsia">{error}</p>}
+          {missingPeople > 0 && (
+            <p className="text-center text-xs text-muted">
+              Falta{missingPeople === 1 ? "" : "n"} {missingPeople} asistente{missingPeople === 1 ? "" : "s"} por completar.
+            </p>
+          )}
           <button
-            type="submit" disabled={loading}
+            type="submit" disabled={loading || missingPeople > 0}
             className="brand-gradient flex w-full items-center justify-center gap-2 rounded-2xl py-3.5 font-semibold text-ink transition hover:scale-[1.01] disabled:opacity-50"
           >
             {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Lock className="h-4 w-4" />}

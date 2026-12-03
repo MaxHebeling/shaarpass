@@ -39,7 +39,7 @@ export async function POST(req: Request) {
   // 3) El boleto debe existir y pertenecer al evento del escáner.
   const { data: ticket } = await db
     .from("tickets")
-    .select("id, status, checked_in_at, checked_in_gate, event_id, ticket_types(name), attendees(first_name, last_name), orders(buyer_name)")
+    .select("id, status, checked_in_at, checked_in_gate, event_id, ticket_types(name), attendees(first_name, last_name), orders(buyer_name), ticket_number")
     .eq("qr_token", bearer)
     .maybeSingle();
   if (!ticket || ticket.event_id !== sess.event_id) {
@@ -61,7 +61,7 @@ export async function POST(req: Request) {
 
   // Boleto anulado o reembolsado → no entra.
   if (ticket.status === "void" || ticket.status === "refunded") {
-    return NextResponse.json({ result: "already" as Result, message: `Boleto ${ticket.status}`, attendee: who, type: tt?.name, ...extra });
+    return NextResponse.json({ result: "already" as Result, message: `Boleto ${ticket.status}`, attendee: who, ticketNumber: (ticket as { ticket_number?: string | null }).ticket_number ?? null, type: tt?.name, ...extra });
   }
 
   // 4) Día del evento al que aplica el escaneo (acceso POR DÍA).
@@ -70,7 +70,7 @@ export async function POST(req: Request) {
   const dayList = (days ?? []).map((d) => ({ id: d.id as string, starts_at: d.starts_at as string, ends_at: d.ends_at as string }));
   const chosen = eventDayId ? dayList.find((d) => d.id === eventDayId) ?? null : resolveCurrentDay(dayList);
   if (!chosen) {
-    return NextResponse.json({ result: "invalid" as Result, message: "El evento no tiene días configurados", attendee: who, type: tt?.name });
+    return NextResponse.json({ result: "invalid" as Result, message: "El evento no tiene días configurados", attendee: who, ticketNumber: (ticket as { ticket_number?: string | null }).ticket_number ?? null, type: tt?.name });
   }
   const dayLabel = (days ?? []).find((d) => d.id === chosen.id)?.day_date as string | undefined;
 
@@ -81,9 +81,9 @@ export async function POST(req: Request) {
     .insert({ ticket_id: ticket.id, event_day_id: chosen.id, event_id: sess.event_id, checked_in_by_staff: sess.staff_id, gate: sess.gate });
   if (insErr) {
     if ((insErr as { code?: string }).code === "23505") {
-      return NextResponse.json({ result: "already" as Result, message: dayLabel ? `Ya registrado (${dayLabel})` : "Este boleto ya fue utilizado", attendee: who, type: tt?.name, ...extra });
+      return NextResponse.json({ result: "already" as Result, message: dayLabel ? `Ya registrado (${dayLabel})` : "Este boleto ya fue utilizado", attendee: who, ticketNumber: (ticket as { ticket_number?: string | null }).ticket_number ?? null, type: tt?.name, ...extra });
     }
-    return NextResponse.json({ result: "invalid" as Result, message: "No se pudo registrar el acceso", attendee: who, type: tt?.name }, { status: 500 });
+    return NextResponse.json({ result: "invalid" as Result, message: "No se pudo registrar el acceso", attendee: who, ticketNumber: (ticket as { ticket_number?: string | null }).ticket_number ?? null, type: tt?.name }, { status: 500 });
   }
 
   // Conveniencia + auditoría (no bloquean la respuesta si fallan).
@@ -91,5 +91,5 @@ export async function POST(req: Request) {
   await db.from("checkin_log").insert({ event_id: sess.event_id, ticket_id: ticket.id, staff_id: sess.staff_id, gate: sess.gate });
   await db.rpc("bump_staff_activity", { p_staff: sess.staff_id }).then(undefined, () => {});
 
-  return NextResponse.json({ result: "ok" as Result, message: dayLabel ? `¡Bienvenido! (${dayLabel})` : "¡Bienvenido!", attendee: who, type: tt?.name, at: nowIso, gate: sess.gate, ...extra });
+  return NextResponse.json({ result: "ok" as Result, message: dayLabel ? `¡Bienvenido! (${dayLabel})` : "¡Bienvenido!", attendee: who, ticketNumber: (ticket as { ticket_number?: string | null }).ticket_number ?? null, type: tt?.name, at: nowIso, gate: sess.gate, ...extra });
 }

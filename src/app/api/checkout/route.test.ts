@@ -49,6 +49,8 @@ type Overrides = {
   existingOrder?: { id: string; stripe_payment_intent_id: string | null } | null;
   rpc?: Record<string, { data?: unknown; error?: unknown }>;
   phases?: { id: string; ticket_type_id: string; kind: string; price_cents: number; starts_at: string | null; ends_at: string | null }[];
+  attendeesInsertError?: boolean;
+  itemsInsertError?: boolean;
 };
 
 /** Valor con el que se filtró una columna (p. ej. filterVal(ctx, "idempotency_key")). */
@@ -94,7 +96,9 @@ function setup(o: Overrides = {}) {
           },
         };
       }
-      if (ctx.table === "orders" && ctx.op === "insert") return { data: { id: ORDER_ID } };
+      if (ctx.table === "orders" && ctx.op === "insert") return { data: { id: ORDER_ID, manage_token: "tok_compra" } };
+      if (ctx.table === "attendees" && ctx.op === "insert" && o.attendeesInsertError) return { error: { message: "fallo" } };
+      if (ctx.table === "order_items" && ctx.op === "insert" && o.itemsInsertError) return { error: { message: "column does not exist" } };
       if (ctx.table === "events") return { data: event };
       if (ctx.table === "ticket_types") {
         return { data: [{ id: TYPE_ID, price_cents: price, currency: "mxn", event_id: EVENT_ID }] };
@@ -111,8 +115,14 @@ function setup(o: Overrides = {}) {
   h.mpCreatePref = vi.fn(async () => ({ id: "pref_1", initPoint: "https://mp/checkout/pref_1" }));
 }
 
+/** Un asistente (nombre + apellido) por boleto de los items dados. */
+function attendeesFor(items: { ticketTypeId: string; quantity: number }[]) {
+  return items.flatMap((it) =>
+    Array.from({ length: it.quantity }, (_, i) => ({ ticketTypeId: it.ticketTypeId, firstName: `Asistente${i + 1}`, lastName: "Prueba" })));
+}
+
 function body(extra: Record<string, unknown> = {}) {
-  return {
+  const base = {
     eventId: EVENT_ID,
     buyerEmail: "ana@test.mx",
     buyerFirstName: "Ana",
@@ -124,6 +134,7 @@ function body(extra: Record<string, unknown> = {}) {
     items: [{ ticketTypeId: TYPE_ID, quantity: QTY }],
     ...extra,
   };
+  return "attendees" in extra ? base : { ...base, attendees: attendeesFor(base.items as { ticketTypeId: string; quantity: number }[]) };
 }
 
 function post(payload: unknown, headers: Record<string, string> = {}) {
@@ -437,5 +448,81 @@ describe("checkout — fases de precio", () => {
     const res = await post(body());
     expect(res.status).toBe(409);
     expect(h.paymentIntentsCreate).not.toHaveBeenCalled();
+  });
+});
+
+describe("checkout — inscripción individual (un asistente por boleto)", () => {
+  it("sin asistentes → 400 y no reserva inventario ni crea orden", async () => {
+    setup();
+    const res = await post(body({ attendees: undefined }));
+    expect(res.status).toBe(400);
+    expect(h.db.rpcCalls.filter((c) => c.fn === "create_hold")).toHaveLength(0);
+    expect(h.db.queries.some((q) => q.table === "orders" && q.op === "insert")).toBe(false);
+  });
+
+  it("asistente sin apellido → 400 indicando el boleto, sin cobrar", async () => {
+    setup();
+    const res = await post(body({ attendees: [
+      { ticketTypeId: TYPE_ID, firstName: "Juan", lastName: "Pérez" },
+      { ticketTypeId: TYPE_ID, firstName: "María", lastName: " " },
+    ] }));
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe("Boleto 2: falta el apellido del asistente");
+    expect(h.paymentIntentsCreate).not.toHaveBeenCalled();
+  });
+
+  it("menos asistentes que boletos → 400", async () => {
+    setup();
+    const res = await post(body({ attendees: [{ ticketTypeId: TYPE_ID, firstName: "Juan", lastName: "Pérez" }] }));
+    expect(res.status).toBe(400);
+  });
+
+  it("guarda un asistente por boleto (posición 1..N) en la orden, separado del comprador", async () => {
+    setup();
+    const res = await post(body({ attendees: [
+      { ticketTypeId: TYPE_ID, firstName: " Juan ", lastName: "Pérez" },
+      { ticketTypeId: TYPE_ID, firstName: "María", lastName: "López" },
+    ] }));
+    expect(res.status).toBe(200);
+    const ins = h.db.queries.find((q) => q.table === "attendees" && q.op === "insert")?.payload;
+    expect(ins).toEqual([
+      { order_id: ORDER_ID, ticket_type_id: TYPE_ID, position: 1, first_name: "Juan", last_name: "Pérez" },
+      { order_id: ORDER_ID, ticket_type_id: TYPE_ID, position: 2, first_name: "María", last_name: "López" },
+    ]);
+    const order = h.db.queries.find((q) => q.table === "orders" && q.op === "insert")?.payload as { buyer_name: string; manage_token: string };
+    expect(order.buyer_name).toBe("Ana López");
+    expect(order.manage_token).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("si no se pueden guardar los asistentes → 500, libera inventario y NO cobra", async () => {
+    setup({ attendeesInsertError: true });
+    const res = await post(body());
+    expect(res.status).toBe(500);
+    expect(h.db.rpcCalls).toContainEqual({ fn: "release_order_holds", args: { p_order_id: ORDER_ID } });
+    expect(h.paymentIntentsCreate).not.toHaveBeenCalled();
+  });
+
+  it("si no se pueden guardar los renglones (order_items) → 500, orden fallida, NO cobra ni emite", async () => {
+    setup({ itemsInsertError: true });
+    const res = await post(body());
+    expect(res.status).toBe(500);
+    expect(h.db.rpcCalls).toContainEqual({ fn: "release_order_holds", args: { p_order_id: ORDER_ID } });
+    expect(h.db.rpcCalls.some((c) => c.fn === "confirm_order_paid")).toBe(false);
+    expect(h.paymentIntentsCreate).not.toHaveBeenCalled();
+    const upd = h.db.queries.find((q) => q.table === "orders" && q.op === "update");
+    expect(upd?.payload).toMatchObject({ status: "failed" });
+  });
+
+  it("evento gratis + fallo en order_items → no confirma (no hay boletos fantasma)", async () => {
+    setup({ priceCents: 0, itemsInsertError: true });
+    const res = await post(body());
+    expect(res.status).toBe(500);
+    expect(h.db.rpcCalls.some((c) => c.fn === "confirm_order_paid")).toBe(false);
+  });
+
+  it("evento gratis devuelve el enlace de la compra para descargar los boletos", async () => {
+    setup({ priceCents: 0 });
+    const res = await post(body());
+    expect(await res.json()).toMatchObject({ free: true, orderId: ORDER_ID, manageToken: "tok_compra" });
   });
 });

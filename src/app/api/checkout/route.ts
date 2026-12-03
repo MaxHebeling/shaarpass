@@ -8,6 +8,7 @@ import { resolvePrice, type PricePhase } from "@/lib/ticketing/pricing";
 import { paymentMethodsFor, paymentMethodOptions, requiresCustomer } from "@/lib/stripe/paymentMethods";
 import { validatePromo } from "@/lib/ticketing/promo";
 import { parseCustomFields, validateCustomData } from "@/lib/ticketing/customFields";
+import { validateAttendees } from "@/lib/ticketing/attendees";
 import { isEdgeQueue, edgeAdmitted } from "@/lib/queue/edge";
 import { rateLimit, clientIp, retryAfterHeaders } from "@/lib/rateLimit";
 
@@ -36,6 +37,12 @@ const Body = z.object({
   queueToken: z.string().optional(),
   presaleCode: z.string().optional(),
   customData: z.record(z.string(), z.string().max(500)).optional(), // respuestas a campos personalizados
+  // Un asistente (nombre + apellido) por boleto. Se valida en detalle con validateAttendees.
+  attendees: z.array(z.object({
+    ticketTypeId: z.string().uuid(),
+    firstName: z.string().max(200),
+    lastName: z.string().max(200),
+  })).max(500).optional(),
 });
 
 export async function POST(req: Request) {
@@ -43,7 +50,13 @@ export async function POST(req: Request) {
   if (!parsed.success) {
     return NextResponse.json({ error: "payload inválido" }, { status: 400 });
   }
-  const { eventId, buyerEmail, buyerFirstName, buyerLastName, buyerCity, buyerCountry, buyerPhone, sessionId, idempotencyKey, promoCode, items, services, queueToken, presaleCode, customData } = parsed.data;
+  const { eventId, buyerEmail, buyerFirstName, buyerLastName, buyerCity, buyerCountry, buyerPhone, sessionId, idempotencyKey, promoCode, items, services, queueToken, presaleCode, customData, attendees } = parsed.data;
+
+  // Inscripción individual: cada boleto debe tener su asistente (nombre + apellido).
+  // Se valida ANTES de reservar inventario o crear la orden.
+  const attendeeCheck = validateAttendees(items, attendees);
+  if (!attendeeCheck.ok) return NextResponse.json({ error: attendeeCheck.error }, { status: 400 });
+  const attendeeRows = attendeeCheck.clean;
   const buyerName = `${buyerFirstName} ${buyerLastName}`.trim();
   const db = createAdminClient();
 
@@ -254,13 +267,15 @@ export async function POST(req: Request) {
       custom_data: customClean,
       currency: event.currency,
       idempotency_key: idempotencyKey,
+      // Enlace seguro de la compra: ver y volver a descargar todos los boletos.
+      manage_token: crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, ""),
     })
-    .select("id")
+    .select("id, manage_token")
     .single();
   if (orderErr || !order) {
     return NextResponse.json({ error: "no se pudo crear la orden" }, { status: 500 });
   }
-  await db.from("order_items").insert(
+  const { error: itemsErr } = await db.from("order_items").insert(
     items.map((it) => ({
       order_id: order.id,
       ticket_type_id: it.ticketTypeId,
@@ -271,6 +286,30 @@ export async function POST(req: Request) {
     }))
   );
   await db.from("ticket_holds").update({ order_id: order.id }).eq("session_id", sessionId).is("order_id", null);
+  if (itemsErr) {
+    // Sin renglones, confirm_order_paid no emitiría boletos: nunca cobrar una orden así.
+    await db.rpc("release_order_holds", { p_order_id: order.id });
+    await db.from("orders").update({ status: "failed" }).eq("id", order.id).eq("status", "pending");
+    return NextResponse.json({ error: "No se pudo registrar tu compra. Intenta de nuevo." }, { status: 500 });
+  }
+
+  // Asistentes de la orden (uno por boleto). Al confirmarse el pago, cada boleto
+  // emitido se vincula a su asistente (trigger orders_link_attendees, migración 0015).
+  const { error: attErr } = await db.from("attendees").insert(
+    attendeeRows.map((a) => ({
+      order_id: order.id,
+      ticket_type_id: a.ticketTypeId,
+      position: a.position,
+      first_name: a.firstName,
+      last_name: a.lastName,
+    })),
+  );
+  if (attErr) {
+    // Sin asistentes no se cobra: la orden queda fallida y se libera el inventario.
+    await db.rpc("release_order_holds", { p_order_id: order.id });
+    await db.from("orders").update({ status: "failed" }).eq("id", order.id).eq("status", "pending");
+    return NextResponse.json({ error: "No se pudieron registrar los asistentes. Intenta de nuevo." }, { status: 500 });
+  }
 
   // Vincula los asientos reservados a la orden (para confirmar/reembolsar).
   const allSeatIds = items.flatMap((it) => it.seatIds ?? []);
@@ -297,32 +336,15 @@ export async function POST(req: Request) {
   if (isFree) {
     await db.rpc("confirm_order_paid", { p_order_id: order.id, p_payment_intent_id: null });
     try {
-      const { sendTicketEmail } = await import("@/lib/email/tickets");
-      const { data: o } = await db.from("orders")
-        .select("buyer_email, total_cents, currency, events(title, slug, cover_image, starts_at, timezone, safetix_enabled), organizations(name, logo_url, white_label)")
-        .eq("id", order.id).single();
-      const { data: tks } = await db.from("tickets").select("qr_token, ticket_types(name)").eq("order_id", order.id);
-      if (o && tks?.length) {
-        const ev = o.events as unknown as { title: string; slug: string; cover_image: string | null; starts_at: string; timezone: string; safetix_enabled: boolean };
-        const og = o.organizations as unknown as { name: string; logo_url: string | null; white_label: boolean } | null;
-        await sendTicketEmail({
-          to: o.buyer_email,
-          eventTitle: ev?.title ?? "Tu evento",
-          eventDate: ev?.starts_at ? new Date(ev.starts_at).toLocaleDateString("es-MX", { day: "numeric", month: "long", year: "numeric", timeZone: ev.timezone }) : "",
-          coverImage: ev?.cover_image ?? null, eventSlug: ev?.slug ?? null,
-          currency: o.currency, totalCents: o.total_cents, safetix: ev?.safetix_enabled,
-          logoUrl: og?.logo_url ?? null, brand: og?.name ?? null, whiteLabel: og?.white_label ?? false,
-          tickets: tks.map((t) => ({ qr_token: t.qr_token, typeName: (t.ticket_types as unknown as { name: string } | null)?.name ?? "Boleto" })),
-          attendeesUrl: await (await import("@/lib/protocol/data")).attendeesLinkForOrder(db, order.id),
-        });
-      }
+      const { sendOrderTicketsEmail } = await import("@/lib/email/orderTickets");
+      await sendOrderTicketsEmail(db, order.id);
     } catch { /* best-effort */ }
     // Automatización de bienvenida (si está activa).
     try {
       const { sendWelcome } = await import("@/lib/email/campaignSend");
       await sendWelcome(db, eventId, { email: buyerEmail, name: buyerName, country: buyerCountry });
     } catch { /* best-effort */ }
-    return NextResponse.json({ free: true, orderId: order.id });
+    return NextResponse.json({ free: true, orderId: order.id, manageToken: order.manage_token });
   }
 
   // 4-MP) Mercado Pago (marketplace): crea una preferencia de Checkout Pro con
